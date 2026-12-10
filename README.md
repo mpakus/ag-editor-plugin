@@ -1,39 +1,53 @@
-# Antigravity Code Editor Plugin
+# Antigravity Code Editor Plugin (`v1.0.0`)
 
 A built-in multi-tab code editor plugin (**MCP App**) for **Google Antigravity 2.x** that lets you browse folders, search files, view Git diffs, and edit code manually right inside Antigravity — without switching to an external IDE.
+
+Antigravity 2.x's native file preview tab is read-only. This plugin adds a full **CodeMirror 6** editor directly into Antigravity's **Auxiliary Side Pane** (`+` → **Editor**) and **Left Sidebar** (**Plugins → Editor**) with zero external runtime dependencies.
+
+## Screenshots
+
+### Dark Theme (TypeScript, Explorer & Changed Files)
+![Code Editor — Dark Theme](docs/screenshots/editor-dark.png)
+
+### Light Theme (Ruby Syntax Highlighting)
+![Code Editor — Light Theme](docs/screenshots/editor-light.png)
+
+### Quick Open (`⌘P`) & Direct Path Paste
+![Code Editor — Quick Open](docs/screenshots/quick-open.png)
 
 ## Features
 
 - **CodeMirror 6 editor** with syntax highlighting for Ruby, JavaScript/TypeScript (JSX/TSX), JSON, YAML, HTML/ERB, CSS/SCSS, Markdown, Python, SQL, XML/SVG, and Shell
 - **Multi-tab editing** with per-tab undo/redo history, cursor position, and scroll state
-- **Adaptive Antigravity theming** (syncs automatically with light/dark mode and host CSS variables)
-- **Explorer sidebar (`⌘B`)** with lazy-expanding folders, Git status badges (`M`/`U`/`A`/`D`), Changed Files section, create/rename/delete actions, and a **Switch Folder** browser
+- **Adaptive Antigravity theming** — syncs automatically with Antigravity's light/dark mode and host CSS variables
+- **Explorer sidebar (`⌘B`)** with lazy-expanding folders, Git status badges (`M`/`U`/`A`/`D`), Changed Files section, create/rename/delete actions, and a **Switch Folder** browser for any directory on disk
 - **Fast search & navigation**:
-  - `⌘P` — Quick Open fuzzy file finder (also accepts any pasted `/full/path`, `~/path`, or `/path:line`)
+  - `⌘P` — Quick Open fuzzy file finder, plus direct path paste (`/full/path`, `~/path`, or `/path:line`, even outside your current workspace)
   - `⌘⇧F` — Search text across the workspace
   - `⌘F` — Find & Replace inside the current file
 - **Git Diff viewer** comparing your current buffer (including unsaved edits) against `HEAD`
-- **Live disk sync**: unmodified tabs auto-reload when an Antigravity agent modifies a file on disk; dirty tabs show a conflict banner with **Reload from Disk** or **Overwrite Disk**
-- **Chat integration (side pane)**: **Attach** selected lines or the current file to your next message, or **Ask** the agent directly
-- **Zero runtime dependencies**: runs on standard Python 3 stdlib (`/usr/bin/python3`) with a pre-bundled self-contained UI (`ui/app.html`)
+- **Live disk sync**: unmodified tabs auto-reload when an Antigravity agent edits a file on disk; dirty tabs display a conflict banner with **Reload from Disk** or **Overwrite Disk**
+- **Chat integration (side pane)**: **Attach** selected lines or the active file to your next prompt, or **Ask** the agent directly
+- **Zero runtime dependencies**: runs on stock Python 3 stdlib (`/usr/bin/python3`) with a pre-bundled self-contained UI (`ui/app.html`)
 
 ## Installation
 
 Clone this repository into your Antigravity plugins directory:
 
 ```bash
-git clone https://github.com/<your-username>/ag-editor-plugin.git ~/.gemini/config/plugins/code-editor
+git clone https://github.com/mpakus/ag-editor-plugin.git ~/.gemini/config/plugins/code-editor
 ```
 
 Antigravity automatically discovers plugins in `~/.gemini/config/plugins/` without requiring a restart.
 
-> **Note:** `mcp_config.json` uses `/usr/bin/python3` so it works reliably on macOS and standard Linux setups without depending on shell `PATH`. If your Python 3 binary is elsewhere, update `"command"` in `mcp_config.json`.
+> **Note:** `mcp_config.json` uses `/usr/bin/python3` so it works reliably on macOS and standard Linux setups without depending on shell `PATH`. If your Python 3 binary is located elsewhere, update `"command"` in `mcp_config.json`.
 
 ## Usage
 
-- **Side Pane (next to chat):** Click **`+`** in the right-hand Auxiliary Pane and select **Editor**.
+- **Side Pane (next to chat):** Click **`+`** in the right-hand Auxiliary Pane and choose **Editor**.
 - **Full-Page view:** Click **Editor** in the left sidebar under **Plugins**.
-- **From Chat:** Ask the agent, e.g. *"Open `README.md` in the Code Editor"*.
+- **From Chat:** Ask the agent, e.g. *"Open `README.md` in the Code Editor"*, then click the pop-out icon on the `open_editor` tool call card.
+- **Editing a file already open in Antigravity's read-only viewer:** Click **`⋮` → Copy Path** in the read-only tab, switch to **Editor**, press **`⌘P`**, paste (`⌘V`), and hit **Enter**.
 
 ### Keyboard Shortcuts
 

@@ -8,6 +8,7 @@
     "url": "https://aomega.co"
   },
   "homepage": "https://aomega.co",
+  "repository": "https://github.com/mpakus/ag-editor-plugin",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open the Code Editor in the side pane",
