@@ -1,0 +1,1405 @@
+#!/usr/bin/env python3
+"""
+Code Editor MCP App server for Antigravity 2.x.
+Copyright (c) 2026 Renat "MpaK" Ibragimov (https://aomega.co) (MIT License)
+
+Pure Python 3 stdlib stdio MCP server implementing SEP-1865 (MCP Apps) +
+Antigravity `aux_pane` and `global` UI entrypoints.
+"""
+
+import argparse
+import difflib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
+
+APP_URI = "ui://code-editor/app.html"
+APP_MIME = "text/html;profile=mcp-app"
+MAX_FILE_BYTES = 5 * 1024 * 1024  # 5 MiB editable file cap
+INLINE_INITIAL_FILE_CAP = 512 * 1024  # Keep CallToolResult comfortably < 1 MiB
+
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".bundle",
+    "tmp",
+    "log",
+    ".next",
+    "dist",
+    "build",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".venv",
+    "venv",
+    "coverage",
+}
+
+SUPPORTED_PROTOCOLS = {"2025-06-18", "2025-03-26", "2024-11-05"}
+
+
+def uri_to_path(uri: str) -> Optional[str]:
+    if not uri:
+        return None
+    if uri.startswith("file://"):
+        parsed = urlparse(uri)
+        return os.path.abspath(unquote(parsed.path))
+    if os.path.isabs(uri):
+        return os.path.abspath(uri)
+    return None
+
+
+def detect_git_root(start_path: str) -> Optional[str]:
+    cur = os.path.abspath(start_path)
+    if os.path.isfile(cur):
+        cur = os.path.dirname(cur)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def detect_language(file_path: str) -> str:
+    name = os.path.basename(file_path)
+    lower = name.lower()
+    if lower in {"gemfile", "rakefile", "config.ru", "thorfile", "brewfile", "vagrantfile"} or lower.endswith(".gemspec"):
+        return "ruby"
+    if lower in {"dockerfile"} or lower.startswith("dockerfile."):
+        return "shell"
+    if lower in {"makefile"}:
+        return "shell"
+    if lower.startswith(".env"):
+        return "shell"
+    ext = os.path.splitext(lower)[1]
+    mapping = {
+        ".rb": "ruby",
+        ".rake": "ruby",
+        ".rbi": "ruby",
+        ".erb": "html",
+        ".js": "javascript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
+        ".jsx": "jsx",
+        ".ts": "typescript",
+        ".mts": "typescript",
+        ".cts": "typescript",
+        ".tsx": "tsx",
+        ".json": "json",
+        ".jsonc": "json",
+        ".jsonl": "json",
+        ".yml": "yaml",
+        ".yaml": "yaml",
+        ".html": "html",
+        ".htm": "html",
+        ".vue": "html",
+        ".svelte": "html",
+        ".svg": "xml",
+        ".xml": "xml",
+        ".css": "css",
+        ".scss": "css",
+        ".sass": "css",
+        ".less": "css",
+        ".md": "markdown",
+        ".markdown": "markdown",
+        ".mdx": "markdown",
+        ".py": "python",
+        ".pyi": "python",
+        ".sql": "sql",
+        ".sh": "shell",
+        ".bash": "shell",
+        ".zsh": "shell",
+        ".fish": "shell",
+        ".toml": "yaml",
+        ".ini": "yaml",
+        ".cfg": "yaml",
+        ".conf": "shell",
+    }
+    return mapping.get(ext, "plaintext")
+
+
+def is_binary_bytes(sample: bytes) -> bool:
+    if not sample:
+        return False
+    if b"\x00" in sample:
+        return True
+    # Check ratio of non-text control bytes if UTF-8 decoding fails
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        # Might simply cut a multi-byte UTF-8 sequence at the end of sample
+        for trim in (1, 2, 3):
+            if len(sample) > trim:
+                try:
+                    sample[:-trim].decode("utf-8")
+                    return False
+                except UnicodeDecodeError:
+                    pass
+        return True
+
+
+class EditorState:
+    def __init__(self, plugin_root: Path, data_dir: Path, seed_workspaces: List[str]):
+        self.plugin_root = plugin_root
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.state_file = self.data_dir / "state.json"
+        self.client_roots: List[str] = []
+        self.data = self._load(seed_workspaces)
+
+    def _load(self, seed_workspaces: List[str]) -> Dict[str, Any]:
+        default_state: Dict[str, Any] = {
+            "lastWorkspace": "",
+            "recentWorkspaces": [],
+            "sessions": {},
+        }
+        if self.state_file.exists():
+            try:
+                loaded = json.loads(self.state_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    default_state.update(loaded)
+            except Exception:
+                pass
+
+        recents = [w for w in default_state.get("recentWorkspaces", []) if isinstance(w, str) and os.path.isdir(w)]
+        for ws in seed_workspaces:
+            if ws and os.path.isdir(ws) and ws not in recents:
+                recents.append(ws)
+        default_state["recentWorkspaces"] = recents[:20]
+        last_ws = default_state.get("lastWorkspace", "")
+        if not last_ws or not os.path.isdir(last_ws):
+            default_state["lastWorkspace"] = recents[0] if recents else str(Path.home())
+        return default_state
+
+    def save(self) -> None:
+        try:
+            tmp_fd, tmp_path = tempfile.mkstemp(dir=str(self.data_dir), prefix=".state.", suffix=".json")
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                json.dump(self.data, fh, indent=2)
+            os.replace(tmp_path, self.state_file)
+        except Exception as exc:
+            sys.stderr.write(f"[code-editor] Failed saving state: {exc}\n")
+
+    def set_client_roots(self, roots: List[str]) -> None:
+        valid = [os.path.abspath(r) for r in roots if r and os.path.isdir(r)]
+        self.client_roots = valid
+        if valid:
+            # Put client roots at the front of recents
+            recents = list(self.data.get("recentWorkspaces", []))
+            for r in reversed(valid):
+                if r in recents:
+                    recents.remove(r)
+                recents.insert(0, r)
+            self.data["recentWorkspaces"] = recents[:20]
+            self.data["lastWorkspace"] = valid[0]
+            self.save()
+
+    def record_workspace(self, ws: str) -> str:
+        ws = os.path.abspath(os.path.expanduser(ws))
+        if os.path.isfile(ws):
+            ws = detect_git_root(ws) or os.path.dirname(ws)
+        if not os.path.isdir(ws):
+            ws = self.default_workspace()
+        recents = [r for r in self.data.get("recentWorkspaces", []) if os.path.isdir(r)]
+        if ws in recents:
+            recents.remove(ws)
+        recents.insert(0, ws)
+        self.data["recentWorkspaces"] = recents[:20]
+        self.data["lastWorkspace"] = ws
+        self.save()
+        return ws
+
+    def default_workspace(self) -> str:
+        if self.client_roots:
+            for r in self.client_roots:
+                if os.path.isdir(r):
+                    return r
+        last_ws = self.data.get("lastWorkspace", "")
+        if last_ws and os.path.isdir(last_ws):
+            return last_ws
+        for r in self.data.get("recentWorkspaces", []):
+            if os.path.isdir(r):
+                return r
+        cwd = os.getcwd()
+        if cwd and cwd != "/" and not cwd.startswith("/Applications/") and os.path.isdir(cwd):
+            return detect_git_root(cwd) or cwd
+        # Scan common developer folders in ~
+        home = Path.home()
+        for folder_name in ("www", "projects", "code", "dev", "src", "repos", "workspace"):
+            candidate_dir = home / folder_name
+            if candidate_dir.is_dir():
+                try:
+                    subdirs = sorted(
+                        [p for p in candidate_dir.iterdir() if p.is_dir() and not p.name.startswith(".")],
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if subdirs:
+                        return str(subdirs[0])
+                except Exception:
+                    pass
+        return str(home)
+
+    def get_session(self, workspace: str) -> Dict[str, Any]:
+        sessions = self.data.setdefault("sessions", {})
+        sess = sessions.get(workspace)
+        if not isinstance(sess, dict):
+            return {"openTabs": [], "activeTab": ""}
+        tabs = [t for t in sess.get("openTabs", []) if isinstance(t, str) and os.path.isfile(t)]
+        active = sess.get("activeTab", "")
+        if active not in tabs:
+            active = tabs[0] if tabs else ""
+        return {"openTabs": tabs[:25], "activeTab": active}
+
+    def save_session(self, workspace: str, open_tabs: List[str], active_tab: str) -> None:
+        if not workspace:
+            return
+        sessions = self.data.setdefault("sessions", {})
+        clean_tabs = []
+        for t in open_tabs:
+            if isinstance(t, str) and t not in clean_tabs:
+                clean_tabs.append(t)
+        sessions[workspace] = {
+            "openTabs": clean_tabs[:25],
+            "activeTab": active_tab if isinstance(active_tab, str) else "",
+        }
+        # Keep at most 30 workspace sessions
+        if len(sessions) > 30:
+            oldest_key = next(iter(sessions.keys()))
+            if oldest_key != workspace:
+                sessions.pop(oldest_key, None)
+        self.save()
+
+
+def list_directory_entries(dir_path: str, show_hidden: bool = True) -> List[Dict[str, Any]]:
+    target = os.path.abspath(os.path.expanduser(dir_path))
+    if not os.path.isdir(target):
+        raise ValueError(f"Not a directory: {dir_path}")
+    entries: List[Dict[str, Any]] = []
+    with os.scandir(target) as it:
+        for entry in it:
+            name = entry.name
+            if name in {".git", ".DS_Store"}:
+                continue
+            if not show_hidden and name.startswith("."):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=True)
+                is_dir = stat.S_ISDIR(st.st_mode)
+                size = 0 if is_dir else st.st_size
+                mtime_ms = int(st.st_mtime * 1000)
+            except OSError:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                size = 0
+                mtime_ms = 0
+            entries.append(
+                {
+                    "name": name,
+                    "path": os.path.join(target, name),
+                    "kind": "dir" if is_dir else "file",
+                    "size": size,
+                    "mtimeMs": mtime_ms,
+                }
+            )
+    entries.sort(key=lambda e: (0 if e["kind"] == "dir" else 1, e["name"].lower()))
+    return entries
+
+
+def read_text_file(file_path: str) -> Dict[str, Any]:
+    target = os.path.abspath(os.path.expanduser(file_path))
+    if not os.path.exists(target):
+        raise FileNotFoundError(f"File not found: {file_path}")
+    if os.path.isdir(target):
+        raise IsADirectoryError(f"Path is a directory: {file_path}")
+
+    st = os.stat(target)
+    mtime_ms = int(st.st_mtime * 1000)
+    size = st.st_size
+    writable = os.access(target, os.W_OK)
+    lang = detect_language(target)
+
+    if size > MAX_FILE_BYTES:
+        return {
+            "path": target,
+            "name": os.path.basename(target),
+            "content": "",
+            "size": size,
+            "mtimeMs": mtime_ms,
+            "readOnly": True,
+            "isBinary": False,
+            "tooLarge": True,
+            "language": lang,
+            "message": f"File is {size / (1024 * 1024):.1f} MiB (editor limit is {MAX_FILE_BYTES // (1024 * 1024)} MiB).",
+        }
+
+    with open(target, "rb") as fh:
+        raw = fh.read()
+
+    if is_binary_bytes(raw[:8192]):
+        return {
+            "path": target,
+            "name": os.path.basename(target),
+            "content": "",
+            "size": size,
+            "mtimeMs": mtime_ms,
+            "readOnly": True,
+            "isBinary": True,
+            "tooLarge": False,
+            "language": lang,
+            "message": "Binary file cannot be edited as UTF-8 text.",
+        }
+
+    text = raw.decode("utf-8", errors="replace")
+    return {
+        "path": target,
+        "name": os.path.basename(target),
+        "content": text,
+        "size": size,
+        "mtimeMs": mtime_ms,
+        "readOnly": not writable,
+        "isBinary": False,
+        "tooLarge": False,
+        "language": lang,
+    }
+
+
+def write_text_file(
+    file_path: str,
+    content: str,
+    expected_mtime_ms: Optional[int] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    target = os.path.abspath(os.path.expanduser(file_path))
+    existed = os.path.exists(target)
+    if existed and os.path.isdir(target):
+        raise IsADirectoryError(f"Cannot overwrite directory: {target}")
+
+    orig_mode: Optional[int] = None
+    if existed:
+        st = os.stat(target)
+        orig_mode = stat.S_IMODE(st.st_mode)
+        current_mtime_ms = int(st.st_mtime * 1000)
+        # Allow 5ms tolerance for float rounding
+        if (
+            not force
+            and expected_mtime_ms is not None
+            and abs(current_mtime_ms - int(expected_mtime_ms)) > 5
+        ):
+            # Also check if actual content differs; if identical on disk, no conflict!
+            try:
+                with open(target, "r", encoding="utf-8") as fh:
+                    disk_text = fh.read()
+            except Exception:
+                disk_text = None
+            if disk_text != content:
+                return {
+                    "conflict": True,
+                    "path": target,
+                    "diskMtimeMs": current_mtime_ms,
+                    "message": "File was modified on disk since it was loaded.",
+                }
+
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+
+    # If target is a symlink, write through to the real path so symlink isn't replaced
+    write_target = os.path.realpath(target) if os.path.islink(target) else target
+    write_parent = os.path.dirname(write_target)
+
+    raw = content.encode("utf-8")
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=write_parent, prefix=".agy_edit_", suffix=".tmp")
+    try:
+        with os.fdopen(tmp_fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if orig_mode is not None:
+            os.chmod(tmp_path, orig_mode)
+        os.replace(tmp_path, write_target)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+    new_st = os.stat(target)
+    return {
+        "conflict": False,
+        "saved": True,
+        "path": target,
+        "size": new_st.st_size,
+        "mtimeMs": int(new_st.st_mtime * 1000),
+    }
+
+
+def get_git_status(workspace: str) -> Dict[str, Any]:
+    ws = os.path.abspath(os.path.expanduser(workspace))
+    git_root = detect_git_root(ws)
+    if not git_root:
+        return {"isGit": False, "gitRoot": "", "branch": "", "files": {}}
+
+    branch = ""
+    try:
+        br = subprocess.run(
+            ["/usr/bin/git", "-C", git_root, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if br.returncode == 0:
+            branch = br.stdout.strip()
+    except Exception:
+        pass
+
+    files: Dict[str, str] = {}
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/git", "-C", git_root, "status", "--porcelain", "-unormal"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                if len(line) < 4:
+                    continue
+                xy = line[:2]
+                rel = line[3:]
+                if " -> " in rel:
+                    rel = rel.split(" -> ", 1)[1]
+                rel = rel.strip('"')
+                full = os.path.abspath(os.path.join(git_root, rel))
+                code = "M"
+                if "?" in xy:
+                    code = "U"
+                elif "A" in xy:
+                    code = "A"
+                elif "D" in xy:
+                    code = "D"
+                elif "R" in xy:
+                    code = "R"
+                files[full] = code
+    except Exception:
+        pass
+
+    return {"isGit": True, "gitRoot": git_root, "branch": branch, "files": files}
+
+
+def get_git_diff(file_path: str, current_content: Optional[str] = None) -> Dict[str, Any]:
+    target = os.path.abspath(os.path.expanduser(file_path))
+    git_root = detect_git_root(target)
+    if not git_root:
+        return {"hasGit": False, "diff": "Not inside a Git repository."}
+
+    rel = os.path.relpath(target, git_root)
+    try:
+        head_proc = subprocess.run(
+            ["/usr/bin/git", "-C", git_root, "show", f"HEAD:{rel}"],
+            capture_output=True,
+            timeout=4,
+        )
+        if head_proc.returncode == 0:
+            head_lines = head_proc.stdout.decode("utf-8", errors="replace").splitlines(keepends=True)
+        else:
+            head_lines = []
+    except Exception as exc:
+        return {"hasGit": True, "diff": f"Unable to read HEAD version: {exc}"}
+
+    if current_content is None:
+        if os.path.isfile(target):
+            with open(target, "r", encoding="utf-8", errors="replace") as fh:
+                working_lines = fh.readlines()
+        else:
+            working_lines = []
+    else:
+        working_lines = current_content.splitlines(keepends=True)
+
+    diff_lines = list(
+        difflib.unified_diff(
+            head_lines,
+            working_lines,
+            fromfile=f"a/{rel} (HEAD)",
+            tofile=f"b/{rel} (Editor)",
+            n=3,
+        )
+    )
+    return {
+        "hasGit": True,
+        "relPath": rel,
+        "diff": "".join(diff_lines) if diff_lines else "No changes compared to HEAD.",
+        "hasChanges": bool(diff_lines),
+    }
+
+
+def fuzzy_score(query_lower: str, rel_path: str) -> Optional[int]:
+    if not query_lower:
+        return 0
+    cand = rel_path.lower()
+    base = os.path.basename(cand)
+
+    # Exact basename match
+    if base == query_lower:
+        return 10000 - len(rel_path)
+    # Basename prefix
+    if base.startswith(query_lower):
+        return 8000 - len(base) * 5 - len(rel_path)
+    # Substring in basename
+    idx_base = base.find(query_lower)
+    if idx_base != -1:
+        return 6000 - idx_base * 10 - len(rel_path)
+    # Substring in full path
+    idx_full = cand.find(query_lower)
+    if idx_full != -1:
+        return 4000 - idx_full * 3 - len(rel_path)
+
+    # Subsequence fuzzy match
+    qi = 0
+    qlen = len(query_lower)
+    score = 1000
+    last_match = -2
+    for ci, ch in enumerate(cand):
+        if ch == query_lower[qi]:
+            if ci == last_match + 1:
+                score += 25  # consecutive bonus
+            if ci == 0 or cand[ci - 1] in "/_- .":
+                score += 35  # boundary bonus
+            last_match = ci
+            qi += 1
+            if qi == qlen:
+                return score - len(rel_path)
+    return None
+
+
+def search_workspace_files(workspace: str, query: str, limit: int = 60) -> List[Dict[str, Any]]:
+    ws = os.path.abspath(os.path.expanduser(workspace))
+    if not os.path.isdir(ws):
+        return []
+
+    rel_files: List[str] = []
+    git_root = detect_git_root(ws)
+    used_git = False
+    if git_root:
+        try:
+            proc = subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    ws,
+                    "ls-files",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if proc.returncode == 0:
+                rel_files = [line for line in proc.stdout.splitlines() if line]
+                used_git = True
+        except Exception:
+            pass
+
+    if not used_git:
+        max_scan = 25000
+        for root, dirs, files in os.walk(ws):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for f in files:
+                if f == ".DS_Store":
+                    continue
+                full = os.path.join(root, f)
+                rel_files.append(os.path.relpath(full, ws))
+                if len(rel_files) >= max_scan:
+                    break
+            if len(rel_files) >= max_scan:
+                break
+
+    q = (query or "").strip().lower()
+    if not q:
+        chosen = rel_files[:limit]
+        return [
+            {
+                "relPath": r,
+                "path": os.path.join(ws, r),
+                "name": os.path.basename(r),
+            }
+            for r in chosen
+        ]
+
+    scored: List[Tuple[int, str]] = []
+    for r in rel_files:
+        sc = fuzzy_score(q, r)
+        if sc is not None:
+            scored.append((sc, r))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {
+            "relPath": r,
+            "path": os.path.join(ws, r),
+            "name": os.path.basename(r),
+        }
+        for _, r in scored[:limit]
+    ]
+
+
+def search_text_in_workspace(workspace: str, query: str, limit: int = 80) -> List[Dict[str, Any]]:
+    ws = os.path.abspath(os.path.expanduser(workspace))
+    q = (query or "").strip()
+    if not q or not os.path.isdir(ws):
+        return []
+
+    matches: List[Dict[str, Any]] = []
+    git_root = detect_git_root(ws)
+    if git_root:
+        try:
+            proc = subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "-C",
+                    ws,
+                    "grep",
+                    "-n",
+                    "-I",
+                    "-i",
+                    "-F",
+                    "--untracked",
+                    "--",
+                    q,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode in (0, 1):
+                for raw_line in proc.stdout.splitlines():
+                    parts = raw_line.split(":", 2)
+                    if len(parts) < 3:
+                        continue
+                    rel_p, line_str, snippet = parts
+                    try:
+                        line_no = int(line_str)
+                    except ValueError:
+                        continue
+                    matches.append(
+                        {
+                            "relPath": rel_p,
+                            "path": os.path.join(ws, rel_p),
+                            "line": line_no,
+                            "preview": snippet.strip()[:220],
+                        }
+                    )
+                    if len(matches) >= limit:
+                        break
+                return matches
+        except Exception:
+            pass
+
+    # Fallback Python scan
+    q_low = q.lower()
+    scanned = 0
+    for root, dirs, files in os.walk(ws):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for fname in files:
+            scanned += 1
+            if scanned > 4000:
+                return matches
+            full = os.path.join(root, fname)
+            try:
+                if os.path.getsize(full) > 1024 * 1024:
+                    continue
+                with open(full, "r", encoding="utf-8") as fh:
+                    for idx, line in enumerate(fh, 1):
+                        if q_low in line.lower():
+                            matches.append(
+                                {
+                                    "relPath": os.path.relpath(full, ws),
+                                    "path": full,
+                                    "line": idx,
+                                    "preview": line.strip()[:220],
+                                }
+                            )
+                            if len(matches) >= limit:
+                                return matches
+            except Exception:
+                continue
+    return matches
+
+
+class MCPServer:
+    def __init__(self, state: EditorState):
+        self.state = state
+        self.client_capabilities: Dict[str, Any] = {}
+        self._next_req_id = 1
+        self._pending_requests: Dict[Any, str] = {}
+
+    def send(self, msg: Dict[str, Any]) -> None:
+        sys.stdout.write(json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    def send_response(self, req_id: Any, result: Dict[str, Any]) -> None:
+        self.send({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+    def send_error(self, req_id: Any, code: int, message: str) -> None:
+        self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+
+    def request_client_roots(self) -> None:
+        if not isinstance(self.client_capabilities.get("roots"), dict):
+            return
+        rid = f"srv-roots-{self._next_req_id}"
+        self._next_req_id += 1
+        self._pending_requests[rid] = "roots/list"
+        self.send({"jsonrpc": "2.0", "id": rid, "method": "roots/list", "params": {}})
+
+    def handle_client_response(self, msg: Dict[str, Any]) -> None:
+        rid = msg.get("id")
+        method = self._pending_requests.pop(rid, None)
+        if method == "roots/list" and isinstance(msg.get("result"), dict):
+            roots_raw = msg["result"].get("roots", [])
+            paths = []
+            for r in roots_raw:
+                if isinstance(r, dict):
+                    p = uri_to_path(r.get("uri", ""))
+                    if p:
+                        paths.append(p)
+            if paths:
+                self.state.set_client_roots(paths)
+
+    def tool_definitions(self) -> List[Dict[str, Any]]:
+        app_only = {"ui": {"visibility": ["app"]}}
+        return [
+            {
+                "name": "open_editor",
+                "title": "Editor",
+                "description": (
+                    "Open the interactive Code Editor inside Antigravity (side pane or full-page view) "
+                    "so the user can browse folders, search files, and manually edit code with syntax highlighting. "
+                    "Pass an optional file or workspace folder path and 1-based line number."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Optional file or folder path (absolute or relative to current workspace) to open.",
+                        },
+                        "line": {
+                            "type": "integer",
+                            "description": "Optional 1-based line number to jump to.",
+                        },
+                    },
+                },
+                "_meta": {
+                    "ui": {
+                        "resourceUri": APP_URI,
+                        "visibility": ["model", "app"],
+                    },
+                    "com.google.antigravity/ui": {
+                        "entrypoints": [
+                            {"type": "aux_pane", "title": "Editor"},
+                            {"type": "global", "title": "Editor"},
+                        ]
+                    },
+                },
+            },
+            {
+                "name": "app_get_bootstrap",
+                "description": "Bootstrap workspace tree, git status, and open tabs for the editor UI.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string"},
+                        "path": {"type": "string"},
+                        "line": {"type": "integer"},
+                    },
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_list_dir",
+                "description": "List child folders and files of a directory.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "dirPath": {"type": "string"},
+                        "showHidden": {"type": "boolean"},
+                    },
+                    "required": ["dirPath"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_read_file",
+                "description": "Read a UTF-8 file from disk for editing.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_write_file",
+                "description": "Save edited UTF-8 file contents to disk with optional mtime conflict check.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                        "expectedMtimeMs": {"type": "integer"},
+                        "force": {"type": "boolean"},
+                    },
+                    "required": ["path", "content"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_check_mtimes",
+                "description": "Return current mtimeMs and existence for open file tabs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "paths": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["paths"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_create_entry",
+                "description": "Create a new file or folder inside parentDir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "parentDir": {"type": "string"},
+                        "name": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["file", "dir"]},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["parentDir", "name", "kind"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_rename_entry",
+                "description": "Rename or move a file or folder.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "oldPath": {"type": "string"},
+                        "newNameOrPath": {"type": "string"},
+                    },
+                    "required": ["oldPath", "newNameOrPath"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_delete_entry",
+                "description": "Delete a file or directory.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_search_files",
+                "description": "Quick fuzzy file search inside workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string"},
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["workspace"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_search_text",
+                "description": "Search text across files in workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string"},
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["workspace", "query"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_git_status",
+                "description": "Return git branch and modified/untracked file map for workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"workspace": {"type": "string"}},
+                    "required": ["workspace"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_git_diff",
+                "description": "Return unified git diff against HEAD for a file.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "currentContent": {"type": "string"},
+                    },
+                    "required": ["path"],
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_browse_dirs",
+                "description": "Browse directories on disk for the Switch Folder dialog.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
+                "_meta": app_only,
+            },
+            {
+                "name": "app_save_session",
+                "description": "Persist open tab list and active tab for a workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string"},
+                        "openTabs": {"type": "array", "items": {"type": "string"}},
+                        "activeTab": {"type": "string"},
+                    },
+                    "required": ["workspace"],
+                },
+                "_meta": app_only,
+            },
+        ]
+
+    def build_bootstrap(self, args: Dict[str, Any], slim_for_trajectory: bool = False) -> Dict[str, Any]:
+        req_ws = args.get("workspace") or ""
+        req_path = args.get("path") or ""
+        req_line = args.get("line")
+
+        base_ws = self.state.default_workspace()
+        focus_file: Optional[Dict[str, Any]] = None
+
+        if req_path:
+            expanded = os.path.expanduser(req_path)
+            if not os.path.isabs(expanded):
+                expanded = os.path.abspath(os.path.join(base_ws, expanded))
+            else:
+                expanded = os.path.abspath(expanded)
+
+            if os.path.isdir(expanded):
+                workspace = self.state.record_workspace(expanded)
+            elif os.path.isfile(expanded):
+                inferred_ws = req_ws if (req_ws and os.path.isdir(os.path.expanduser(req_ws))) else (detect_git_root(expanded) or os.path.dirname(expanded))
+                workspace = self.state.record_workspace(inferred_ws)
+                f_info = read_text_file(expanded)
+                if slim_for_trajectory and len(f_info.get("content", "")) > INLINE_INITIAL_FILE_CAP:
+                    # Let the UI fetch large file body via app_read_file so trajectory stays < 1 MiB
+                    f_info = dict(f_info, content="", deferredLoad=True)
+                focus_file = f_info
+            else:
+                workspace = self.state.record_workspace(req_ws or base_ws)
+        elif req_ws:
+            workspace = self.state.record_workspace(req_ws)
+        else:
+            workspace = self.state.record_workspace(base_ws)
+
+        tree = list_directory_entries(workspace, show_hidden=True)
+        git_info = get_git_status(workspace)
+        session = self.state.get_session(workspace)
+
+        if focus_file:
+            fp = focus_file["path"]
+            tabs = list(session["openTabs"])
+            if fp not in tabs:
+                tabs.append(fp)
+            self.state.save_session(workspace, tabs, fp)
+            session = {"openTabs": tabs, "activeTab": fp}
+
+        return {
+            "workspace": workspace,
+            "workspaceName": os.path.basename(workspace.rstrip("/")) or workspace,
+            "recentWorkspaces": self.state.data.get("recentWorkspaces", []),
+            "tree": tree,
+            "git": git_info,
+            "session": session,
+            "focusFile": focus_file,
+            "focusLine": int(req_line) if isinstance(req_line, int) and req_line > 0 else None,
+        }
+
+    def ok_result(self, payload: Dict[str, Any], summary_text: Optional[str] = None) -> Dict[str, Any]:
+        text = summary_text if summary_text is not None else json.dumps(payload, ensure_ascii=False)
+        return {
+            "content": [{"type": "text", "text": text}],
+            "structuredContent": payload,
+        }
+
+    def err_result(self, message: str) -> Dict[str, Any]:
+        payload = {"error": message}
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": message}],
+            "structuredContent": payload,
+        }
+
+    def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            if name == "open_editor":
+                boot = self.build_bootstrap(args, slim_for_trajectory=True)
+                if boot.get("focusFile"):
+                    msg = f"Opened Code Editor on {boot['focusFile']['path']} in workspace {boot['workspace']}."
+                else:
+                    msg = f"Opened Code Editor in workspace {boot['workspace']}."
+                return self.ok_result(boot, summary_text=msg)
+
+            if name == "app_get_bootstrap":
+                return self.ok_result(self.build_bootstrap(args, slim_for_trajectory=False))
+
+            if name == "app_list_dir":
+                entries = list_directory_entries(
+                    args["dirPath"],
+                    show_hidden=bool(args.get("showHidden", True)),
+                )
+                return self.ok_result({"dirPath": os.path.abspath(os.path.expanduser(args["dirPath"])), "entries": entries})
+
+            if name == "app_read_file":
+                return self.ok_result(read_text_file(args["path"]))
+
+            if name == "app_write_file":
+                res = write_text_file(
+                    args["path"],
+                    args["content"],
+                    expected_mtime_ms=args.get("expectedMtimeMs"),
+                    force=bool(args.get("force", False)),
+                )
+                return self.ok_result(res)
+
+            if name == "app_check_mtimes":
+                statuses: Dict[str, Any] = {}
+                for p in args.get("paths", []):
+                    if not isinstance(p, str):
+                        continue
+                    ap = os.path.abspath(os.path.expanduser(p))
+                    if os.path.isfile(ap):
+                        try:
+                            st = os.stat(ap)
+                            statuses[ap] = {"exists": True, "mtimeMs": int(st.st_mtime * 1000), "size": st.st_size}
+                        except OSError:
+                            statuses[ap] = {"exists": False, "mtimeMs": 0, "size": 0}
+                    else:
+                        statuses[ap] = {"exists": False, "mtimeMs": 0, "size": 0}
+                return self.ok_result({"files": statuses})
+
+            if name == "app_create_entry":
+                parent = os.path.abspath(os.path.expanduser(args["parentDir"]))
+                raw_name = (args.get("name") or "").strip().strip("/")
+                if not raw_name or raw_name in {".", ".."}:
+                    return self.err_result("Invalid name.")
+                target = os.path.abspath(os.path.join(parent, raw_name))
+                if not target.startswith(parent.rstrip("/") + "/") and target != parent:
+                    return self.err_result("Target path escapes parent directory.")
+                if os.path.exists(target):
+                    return self.err_result(f"Already exists: {raw_name}")
+                kind = args.get("kind", "file")
+                if kind == "dir":
+                    os.makedirs(target, exist_ok=False)
+                else:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with open(target, "w", encoding="utf-8") as fh:
+                        fh.write(args.get("content", ""))
+                return self.ok_result({"created": True, "path": target, "kind": kind, "name": os.path.basename(target)})
+
+            if name == "app_rename_entry":
+                old_path = os.path.abspath(os.path.expanduser(args["oldPath"]))
+                if not os.path.exists(old_path):
+                    return self.err_result(f"Does not exist: {old_path}")
+                new_val = (args.get("newNameOrPath") or "").strip()
+                if not new_val:
+                    return self.err_result("New name cannot be empty.")
+                if os.path.isabs(os.path.expanduser(new_val)):
+                    new_path = os.path.abspath(os.path.expanduser(new_val))
+                else:
+                    new_path = os.path.abspath(os.path.join(os.path.dirname(old_path), new_val))
+                if os.path.exists(new_path) and os.path.realpath(old_path) != os.path.realpath(new_path):
+                    return self.err_result(f"Destination already exists: {new_path}")
+                os.makedirs(os.path.dirname(new_path), exist_ok=True)
+                os.rename(old_path, new_path)
+                return self.ok_result({"renamed": True, "oldPath": old_path, "newPath": new_path, "name": os.path.basename(new_path)})
+
+            if name == "app_delete_entry":
+                target = os.path.abspath(os.path.expanduser(args["path"]))
+                if not os.path.exists(target) and not os.path.islink(target):
+                    return self.err_result(f"Path not found: {target}")
+                if target in {"/", str(Path.home())}:
+                    return self.err_result(f"Refusing to delete protected directory: {target}")
+                if os.path.isdir(target) and not os.path.islink(target):
+                    shutil.rmtree(target)
+                else:
+                    os.unlink(target)
+                return self.ok_result({"deleted": True, "path": target})
+
+            if name == "app_search_files":
+                items = search_workspace_files(
+                    args["workspace"],
+                    args.get("query", ""),
+                    limit=int(args.get("limit", 60)),
+                )
+                return self.ok_result({"items": items})
+
+            if name == "app_search_text":
+                matches = search_text_in_workspace(
+                    args["workspace"],
+                    args["query"],
+                    limit=int(args.get("limit", 80)),
+                )
+                return self.ok_result({"matches": matches})
+
+            if name == "app_git_status":
+                return self.ok_result(get_git_status(args["workspace"]))
+
+            if name == "app_git_diff":
+                return self.ok_result(get_git_diff(args["path"], args.get("currentContent")))
+
+            if name == "app_browse_dirs":
+                raw = (args.get("path") or "").strip()
+                base = os.path.abspath(os.path.expanduser(raw)) if raw else self.state.default_workspace()
+                if os.path.isfile(base):
+                    base = os.path.dirname(base)
+                if not os.path.isdir(base):
+                    parent_try = os.path.dirname(base)
+                    base = parent_try if os.path.isdir(parent_try) else str(Path.home())
+                dirs = []
+                try:
+                    with os.scandir(base) as it:
+                        for e in it:
+                            if e.name.startswith(".") and e.name in {".DS_Store"}:
+                                continue
+                            try:
+                                if e.is_dir(follow_symlinks=True):
+                                    dirs.append({"name": e.name, "path": os.path.join(base, e.name)})
+                            except OSError:
+                                pass
+                except PermissionError:
+                    pass
+                dirs.sort(key=lambda d: (1 if d["name"].startswith(".") else 0, d["name"].lower()))
+                return self.ok_result(
+                    {
+                        "current": base,
+                        "parent": os.path.dirname(base) if base != "/" else "/",
+                        "home": str(Path.home()),
+                        "recentWorkspaces": self.state.data.get("recentWorkspaces", []),
+                        "dirs": dirs[:300],
+                    }
+                )
+
+            if name == "app_save_session":
+                self.state.save_session(
+                    os.path.abspath(os.path.expanduser(args["workspace"])),
+                    args.get("openTabs", []),
+                    args.get("activeTab", ""),
+                )
+                return self.ok_result({"saved": True})
+
+            return self.err_result(f"Unknown tool: {name}")
+        except Exception as exc:
+            return self.err_result(str(exc))
+
+    def read_app_html(self) -> str:
+        env_override = os.environ.get("CODE_EDITOR_APP_HTML")
+        html_path = Path(env_override) if env_override else (self.state.plugin_root / "ui" / "app.html")
+        return html_path.read_text(encoding="utf-8")
+
+    def handle_request(self, req_id: Any, method: str, params: Dict[str, Any]) -> None:
+        if method == "initialize":
+            client_proto = str(params.get("protocolVersion") or "2025-03-26")
+            proto = client_proto if (client_proto in SUPPORTED_PROTOCOLS or client_proto.startswith("202")) else "2025-03-26"
+            if isinstance(params.get("capabilities"), dict):
+                self.client_capabilities = params["capabilities"]
+            self.send_response(
+                req_id,
+                {
+                    "protocolVersion": proto,
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                    },
+                    "serverInfo": {
+                        "name": "code-editor",
+                        "version": "1.0.0",
+                    },
+                },
+            )
+            return
+
+        if method == "ping":
+            self.send_response(req_id, {})
+            return
+
+        if method == "resources/list":
+            self.send_response(
+                req_id,
+                {
+                    "resources": [
+                        {
+                            "uri": APP_URI,
+                            "name": "Code Editor",
+                            "description": "Interactive multi-tab code editor with syntax highlighting, file explorer, and quick search.",
+                            "mimeType": APP_MIME,
+                            "_meta": {
+                                "ui": {
+                                    "prefersBorder": False,
+                                }
+                            },
+                        }
+                    ]
+                },
+            )
+            return
+
+        if method == "resources/templates/list":
+            self.send_response(req_id, {"resourceTemplates": []})
+            return
+
+        if method == "resources/read":
+            uri = params.get("uri")
+            if uri != APP_URI:
+                self.send_error(req_id, -32602, f"Unknown resource URI: {uri}")
+                return
+            try:
+                html = self.read_app_html()
+            except Exception as exc:
+                self.send_error(req_id, -32603, f"Failed reading UI HTML: {exc}")
+                return
+            self.send_response(
+                req_id,
+                {
+                    "contents": [
+                        {
+                            "uri": APP_URI,
+                            "mimeType": APP_MIME,
+                            "text": html,
+                            "_meta": {
+                                "ui": {
+                                    "prefersBorder": False,
+                                }
+                            },
+                        }
+                    ]
+                },
+            )
+            return
+
+        if method == "tools/list":
+            self.send_response(req_id, {"tools": self.tool_definitions()})
+            return
+
+        if method == "tools/call":
+            t_name = params.get("name", "")
+            t_args = params.get("arguments")
+            if not isinstance(t_args, dict):
+                t_args = {}
+            self.send_response(req_id, self.call_tool(t_name, t_args))
+            return
+
+        if method == "prompts/list":
+            self.send_response(req_id, {"prompts": []})
+            return
+
+        self.send_error(req_id, -32601, f"Method not found: {method}")
+
+    def handle_notification(self, method: str, params: Dict[str, Any]) -> None:
+        if method in {"notifications/initialized", "notifications/roots/list_changed"}:
+            self.request_client_roots()
+
+    def serve_forever(self) -> None:
+        stdin_buf = sys.stdin.buffer
+        while True:
+            raw_line = stdin_buf.readline()
+            if not raw_line:
+                break
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+
+            # Support Content-Length header framing just in case, alongside standard MCP newline JSON
+            if stripped.lower().startswith(b"content-length:"):
+                try:
+                    length = int(stripped.split(b":", 1)[1].strip())
+                    while True:
+                        hdr = stdin_buf.readline()
+                        if not hdr or hdr in (b"\r\n", b"\n"):
+                            break
+                    payload_bytes = stdin_buf.read(length)
+                    msg = json.loads(payload_bytes.decode("utf-8"))
+                except Exception as exc:
+                    sys.stderr.write(f"[code-editor] Header framing parse error: {exc}\n")
+                    continue
+            else:
+                try:
+                    msg = json.loads(stripped.decode("utf-8"))
+                except Exception as exc:
+                    sys.stderr.write(f"[code-editor] JSON parse error: {exc}\n")
+                    continue
+
+            if not isinstance(msg, dict):
+                continue
+
+            if "method" in msg:
+                method = msg["method"]
+                params = msg.get("params")
+                if not isinstance(params, dict):
+                    params = {}
+                if "id" in msg and msg["id"] is not None:
+                    self.handle_request(msg["id"], method, params)
+                else:
+                    self.handle_notification(method, params)
+            elif "id" in msg:
+                self.handle_client_response(msg)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Code Editor MCP App Server")
+    parser.add_argument("--data-dir", default="", help="Persistent plugin data directory")
+    parser.add_argument("--seed-workspace", action="append", default=[], help="Initial workspace path(s)")
+    ns = parser.parse_args()
+
+    plugin_root = Path(__file__).resolve().parent.parent
+    data_dir = Path(ns.data_dir) if ns.data_dir else (Path.home() / ".gemini" / "antigravity" / "plugin_data" / "code-editor")
+
+    seeds: List[str] = list(ns.seed_workspace or [])
+    seed_file = plugin_root / "seed_workspaces.json"
+    if seed_file.exists():
+        try:
+            extra = json.loads(seed_file.read_text(encoding="utf-8"))
+            if isinstance(extra, list):
+                seeds.extend([s for s in extra if isinstance(s, str)])
+        except Exception:
+            pass
+
+    state = EditorState(plugin_root=plugin_root, data_dir=data_dir, seed_workspaces=seeds)
+    server = MCPServer(state=state)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

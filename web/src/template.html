@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Renat "MpaK" Ibragimov (https://aomega.co) - MIT License -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Editor</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="toolbar">
+      <div class="toolbar-group">
+        <button id="btn-toggle-sidebar" class="btn btn-icon" title="Toggle Explorer (⌘B)">☰</button>
+        <button id="btn-workspace" class="btn workspace-pill" title="Switch Folder / Workspace">
+          <span>📁</span>
+          <span id="workspace-label">Loading…</span>
+          <span>▾</span>
+        </button>
+        <button id="btn-quickopen" class="btn" title="Quick Open File (⌘P)">
+          <span>Quick Open</span>
+          <span class="kbd hide-narrow">⌘P</span>
+        </button>
+        <button id="btn-grep" class="btn hide-narrow" title="Search in Files (⌘⇧F)">
+          <span>Search</span>
+          <span class="kbd">⌘⇧F</span>
+        </button>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="btn-diff" class="btn hide-narrow" title="View Git Diff vs HEAD" disabled>Diff</button>
+        <button id="btn-attach" class="btn hide-narrow" title="Attach selection or file to your next chat message" style="display:none" disabled>Attach</button>
+        <button id="btn-ask" class="btn hide-narrow" title="Send selection or file with a prompt to the agent" style="display:none" disabled>Ask</button>
+        <button id="btn-autosave" class="btn hide-narrow" title="Toggle auto-save on edit">Auto-save</button>
+        <button id="btn-save" class="btn btn-subtle" title="Save File (⌘S)" disabled>Save</button>
+      </div>
+    </header>
+
+    <!-- Main Split -->
+    <div class="workspace-body">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <span class="sidebar-title">Explorer</span>
+          <span id="branch-badge" class="branch-badge" style="display:none"></span>
+          <div class="toolbar-group">
+            <button id="btn-new-file" class="tree-action-btn" title="New File">+📄</button>
+            <button id="btn-new-folder" class="tree-action-btn" title="New Folder">+📁</button>
+            <button id="btn-refresh-tree" class="tree-action-btn" title="Refresh">↻</button>
+          </div>
+        </div>
+        <div class="sidebar-filter">
+          <input id="tree-filter" type="text" placeholder="Filter visible files…" autocomplete="off" />
+        </div>
+        <div id="tree-container" class="sidebar-scroll"></div>
+      </aside>
+
+      <div id="resizer" class="resizer"></div>
+
+      <main class="editor-column">
+        <div id="tabs-bar" class="tabs-bar"></div>
+        <div class="breadcrumb-bar">
+          <span id="breadcrumb-path" class="breadcrumb-path"></span>
+        </div>
+        <div id="conflict-banner" class="banner hidden">
+          <span id="banner-text"></span>
+          <div class="banner-actions">
+            <button id="banner-reload" class="btn btn-subtle">Reload from Disk</button>
+            <button id="banner-overwrite" class="btn btn-primary">Overwrite Disk</button>
+          </div>
+        </div>
+        <div class="editor-host">
+          <div id="editor-mount" class="editor-mount"></div>
+          <div id="empty-state" class="empty-state">
+            <div class="empty-title">Code Editor</div>
+            <div>Pick a file from the Explorer or press Quick Open to start editing.</div>
+            <div class="empty-shortcuts">
+              <span class="kbd">⌘P</span><span class="k-label">Quick Open file</span>
+              <span class="kbd">⌘⇧F</span><span class="k-label">Search across workspace</span>
+              <span class="kbd">⌘S</span><span class="k-label">Save current file</span>
+              <span class="kbd">⌘F</span><span class="k-label">Find &amp; Replace in file</span>
+              <span class="kbd">⌘B</span><span class="k-label">Toggle Explorer sidebar</span>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Bottom Status Bar -->
+    <footer class="statusbar">
+      <div class="statusbar-group">
+        <span id="status-dirty"></span>
+        <span id="status-toast" class="toast"></span>
+      </div>
+      <div class="statusbar-group">
+        <span id="status-pos" class="status-link" title="Click to Go to Line"></span>
+        <span id="status-lang"></span>
+        <span id="status-size"></span>
+        <span>UTF-8</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Quick Open Modal -->
+  <div id="modal-quickopen" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Quick Open File</span>
+        <button class="btn btn-icon" data-close-modal>✕</button>
+      </div>
+      <div class="modal-input-wrap">
+        <input id="quickopen-input" class="modal-input" type="text" placeholder="Type filename or paste any /full/path[:line]…" autocomplete="off" />
+      </div>
+      <div id="quickopen-list" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- Search in Files Modal -->
+  <div id="modal-grep" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Search in Files</span>
+        <button class="btn btn-icon" data-close-modal>✕</button>
+      </div>
+      <div class="modal-input-wrap">
+        <input id="grep-input" class="modal-input" type="text" placeholder="Search text across workspace…" autocomplete="off" />
+        <button id="grep-submit" class="btn btn-primary">Search</button>
+      </div>
+      <div id="grep-list" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- Switch Folder Modal -->
+  <div id="modal-folder" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Switch Workspace Folder</span>
+        <button class="btn btn-icon" data-close-modal>✕</button>
+      </div>
+      <div class="modal-input-wrap">
+        <input id="folder-input" class="modal-input" type="text" placeholder="/path/to/folder" autocomplete="off" />
+        <button id="folder-go" class="btn btn-subtle">Browse</button>
+        <button id="folder-open-current" class="btn btn-primary">Open Here</button>
+      </div>
+      <div id="folder-list" class="modal-list"></div>
+    </div>
+  </div>
+
+  <!-- Git Diff Modal -->
+  <div id="modal-diff" class="modal-backdrop hidden">
+    <div class="modal" style="width:min(760px, calc(100vw - 24px));">
+      <div class="modal-header">
+        <span id="diff-title">Git Diff</span>
+        <button class="btn btn-icon" data-close-modal>✕</button>
+      </div>
+      <pre id="diff-content" class="diff-view"></pre>
+    </div>
+  </div>
+
+  <!-- Ask Agent Modal -->
+  <div id="modal-ask" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Ask Agent</span>
+        <button class="btn btn-icon" data-close-modal>✕</button>
+      </div>
+      <div style="padding:10px 14px 0;font-size:12px;color:var(--fg-2);" id="ask-context-label"></div>
+      <div class="modal-input-wrap">
+        <input id="ask-input" class="modal-input" type="text" placeholder="What should the agent do with this code?" autocomplete="off" />
+        <button id="ask-submit" class="btn btn-primary">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>

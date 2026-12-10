@@ -1,0 +1,17 @@
+{
+  "name": "code-editor",
+  "displayName": "Code Editor",
+  "version": "1.0.0",
+  "description": "Built-in multi-tab code editor for Antigravity with CodeMirror 6 syntax highlighting, file explorer, fuzzy search, git status/diff, and live disk sync.",
+  "author": {
+    "name": "Renat \"MpaK\" Ibragimov",
+    "url": "https://aomega.co"
+  },
+  "homepage": "https://aomega.co",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Code Editor in the side pane",
+    "Open README.md in the Code Editor",
+    "Open a file in the Code Editor so I can edit it manually"
+  ]
+}

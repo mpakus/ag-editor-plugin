@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "editor": {
+      "command": "/usr/bin/python3",
+      "args": ["${PLUGIN_ROOT}/bin/editor-server", "--data-dir=${PLUGIN_DATA}"]
+    }
+  }
+}
