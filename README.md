@@ -1,4 +1,4 @@
-# Antigravity Code Editor Plugin (`v1.0.0`)
+# Antigravity Code Editor Plugin (`v1.1.0`)
 
 A built-in multi-tab code editor plugin (**MCP App**) for **Google Antigravity 2.x** that lets you browse folders, search files, view Git diffs, and edit code manually right inside Antigravity — without switching to an external IDE.
 
@@ -17,7 +17,7 @@ Antigravity 2.x's native file preview tab is read-only. This plugin adds a full 
 
 ## Features
 
-- **CodeMirror 6 editor** with syntax highlighting for Ruby, JavaScript/TypeScript (JSX/TSX), JSON, YAML, HTML/ERB, CSS/SCSS, Markdown, Python, SQL, XML/SVG, and Shell
+- **CodeMirror 6 editor** with syntax highlighting for 70+ popular languages and file formats — including JavaScript/TypeScript (JSX/TSX), Python, Ruby, Elixir, Rust, Go, C/C++, C#, Java, Kotlin, Swift, Dart, PHP, HTML/ERB/HEEx/Vue, CSS/SCSS/Sass/Less, JSON, YAML, TOML, XML/SVG, SQL, GraphQL, Markdown (GFM + fenced code blocks), Shell/Bash, PowerShell, Dockerfile, Makefile/Justfile, Terraform/HCL, Zig, Nix, Prisma, Protobuf, Diff, LaTeX, Lua, Haskell, Erlang, Clojure, and more — plus shebang detection and a clickable status-bar language picker
 - **Multi-tab editing** with per-tab undo/redo history, cursor position, and scroll state
 - **Adaptive Antigravity theming** — syncs automatically with Antigravity's light/dark mode and host CSS variables
 - **Explorer sidebar (`⌘B`)** with lazy-expanding folders, Git status badges (`M`/`U`/`A`/`D`), Changed Files section, create/rename/delete actions, and a **Switch Folder** browser for any directory on disk

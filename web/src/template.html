@@ -94,7 +94,7 @@
       </div>
       <div class="statusbar-group">
         <span id="status-pos" class="status-link" title="Click to Go to Line"></span>
-        <span id="status-lang"></span>
+        <span id="status-lang" class="status-link" title="Click to Select Language Mode"></span>
         <span id="status-size"></span>
         <span>UTF-8</span>
       </div>
@@ -169,6 +169,20 @@
         <input id="ask-input" class="modal-input" type="text" placeholder="What should the agent do with this code?" autocomplete="off" />
         <button id="ask-submit" class="btn btn-primary">Send</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Language Mode Picker Modal -->
+  <div id="modal-lang" class="modal-backdrop hidden">
+    <div class="modal" style="width:min(420px, calc(100vw - 24px));">
+      <div class="modal-header">
+        <span>Select Language Mode</span>
+        <button class="btn btn-icon" data-close-modal>✕</button>
+      </div>
+      <div class="modal-input-wrap">
+        <input id="lang-input" class="modal-input" type="text" placeholder="Filter languages (e.g. elixir, rust, yaml)…" autocomplete="off" />
+      </div>
+      <div id="lang-list" class="modal-list"></div>
     </div>
   </div>
 

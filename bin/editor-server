@@ -70,62 +70,454 @@ def detect_git_root(start_path: str) -> Optional[str]:
         cur = parent
 
 
-def detect_language(file_path: str) -> str:
+FILENAME_LANGUAGE_MAP: Dict[str, str] = {
+    # Ruby
+    "gemfile": "ruby",
+    "gemfile.lock": "ruby",
+    "rakefile": "ruby",
+    "guardfile": "ruby",
+    "capfile": "ruby",
+    "fastfile": "ruby",
+    "appfile": "ruby",
+    "matchfile": "ruby",
+    "podfile": "ruby",
+    "brewfile": "ruby",
+    "vagrantfile": "ruby",
+    "thorfile": "ruby",
+    "berksfile": "ruby",
+    "dangerfile": "ruby",
+    "config.ru": "ruby",
+    ".irbrc": "ruby",
+    ".pryrc": "ruby",
+    # Elixir
+    "mix.exs": "elixir",
+    "mix.lock": "elixir",
+    ".formatter.exs": "elixir",
+    ".iex.exs": "elixir",
+    ".credo.exs": "elixir",
+    # Containers & build systems
+    "dockerfile": "dockerfile",
+    "containerfile": "dockerfile",
+    "makefile": "makefile",
+    "gnumakefile": "makefile",
+    "bsdmakefile": "makefile",
+    "justfile": "makefile",
+    "cmakelists.txt": "cmake",
+    "jenkinsfile": "groovy",
+    "cakefile": "coffeescript",
+    "sconstruct": "python",
+    "sconscript": "python",
+    "wscript": "python",
+    # Package / config files
+    "cargo.toml": "toml",
+    "cargo.lock": "toml",
+    "pyproject.toml": "toml",
+    "pipfile": "toml",
+    "poetry.lock": "toml",
+    "uv.lock": "toml",
+    "pdm.lock": "toml",
+    "rust-toolchain": "toml",
+    "rebar.config": "erlang",
+    "go.mod": "go",
+    "go.work": "go",
+    "nginx.conf": "nginx",
+    # JSON rc files
+    ".eslintrc": "json",
+    ".prettierrc": "json",
+    ".babelrc": "json",
+    ".swcrc": "json",
+    ".jshintrc": "json",
+    ".stylelintrc": "json",
+    "composer.lock": "json",
+    # YAML rc files
+    ".clang-format": "yaml",
+    ".clang-tidy": "yaml",
+    # Shell & ignore files
+    ".bashrc": "shell",
+    ".bash_profile": "shell",
+    ".bash_logout": "shell",
+    ".zshrc": "shell",
+    ".zshenv": "shell",
+    ".zprofile": "shell",
+    ".zlogin": "shell",
+    ".profile": "shell",
+    ".aliases": "shell",
+    ".envrc": "shell",
+    "pkgbuild": "shell",
+    ".gitignore": "shell",
+    ".dockerignore": "shell",
+    ".npmignore": "shell",
+    ".eslintignore": "shell",
+    ".prettierignore": "shell",
+    ".hgignore": "shell",
+    # INI / Properties / dotenv
+    ".env": "ini",
+    ".editorconfig": "ini",
+    ".gitconfig": "ini",
+    ".gitattributes": "ini",
+    ".gitmodules": "ini",
+    ".npmrc": "ini",
+    ".yarnrc": "ini",
+    ".pylintrc": "ini",
+    ".flake8": "ini",
+    ".pypirc": "ini",
+    "procfile": "ini",
+    "hosts": "ini",
+}
+
+EXTENSION_LANGUAGE_MAP: Dict[str, str] = {
+    # Web / JS / TS
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".jsx": "jsx",
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "tsx",
+    ".json": "json",
+    ".jsonc": "json",
+    ".json5": "json",
+    ".jsonl": "json",
+    ".ndjson": "json",
+    ".webmanifest": "json",
+    ".ipynb": "json",
+    ".html": "html",
+    ".htm": "html",
+    ".xhtml": "html",
+    ".erb": "html",
+    ".rhtml": "html",
+    ".heex": "html",
+    ".eex": "html",
+    ".leex": "html",
+    ".ejs": "html",
+    ".hbs": "html",
+    ".handlebars": "html",
+    ".mustache": "html",
+    ".twig": "html",
+    ".liquid": "html",
+    ".astro": "html",
+    ".svelte": "html",
+    ".njk": "html",
+    ".nunjucks": "html",
+    ".jsp": "html",
+    ".cshtml": "html",
+    ".razor": "html",
+    ".vue": "vue",
+    ".css": "css",
+    ".pcss": "css",
+    ".postcss": "css",
+    ".scss": "scss",
+    ".sass": "sass",
+    ".less": "less",
+    ".styl": "stylus",
+    ".pug": "pug",
+    ".jade": "pug",
+    ".coffee": "coffeescript",
+    ".cson": "coffeescript",
+    ".j2": "jinja",
+    ".jinja": "jinja",
+    ".jinja2": "jinja",
+    # Markup & Data
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".mdx": "markdown",
+    ".mkd": "markdown",
+    ".mdown": "markdown",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".toml": "toml",
+    ".xml": "xml",
+    ".svg": "xml",
+    ".xsl": "xml",
+    ".xslt": "xml",
+    ".xsd": "xml",
+    ".plist": "xml",
+    ".csproj": "xml",
+    ".vbproj": "xml",
+    ".fsproj": "xml",
+    ".props": "xml",
+    ".targets": "xml",
+    ".nuspec": "xml",
+    ".pom": "xml",
+    ".wsdl": "xml",
+    ".rss": "xml",
+    ".atom": "xml",
+    ".xaml": "xml",
+    ".fxml": "xml",
+    ".iml": "xml",
+    ".manifest": "xml",
+    ".resx": "xml",
+    # Elixir & BEAM
+    ".ex": "elixir",
+    ".exs": "elixir",
+    ".erl": "erlang",
+    ".hrl": "erlang",
+    ".escript": "erlang",
+    # Ruby & Crystal
+    ".rb": "ruby",
+    ".rake": "ruby",
+    ".rbi": "ruby",
+    ".gemspec": "ruby",
+    ".ru": "ruby",
+    ".jbuilder": "ruby",
+    ".cr": "crystal",
+    # Python
+    ".py": "python",
+    ".pyi": "python",
+    ".pyw": "python",
+    ".pyx": "python",
+    ".pxd": "python",
+    # Systems & Compiled
+    ".rs": "rust",
+    ".go": "go",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".c++": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
+    ".h++": "cpp",
+    ".ino": "cpp",
+    ".cu": "cpp",
+    ".cuh": "cpp",
+    ".cs": "csharp",
+    ".csx": "csharp",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".scala": "scala",
+    ".sc": "scala",
+    ".sbt": "scala",
+    ".groovy": "groovy",
+    ".gvy": "groovy",
+    ".gradle": "groovy",
+    ".swift": "swift",
+    ".dart": "dart",
+    ".m": "objc",
+    ".mm": "objcpp",
+    ".zig": "zig",
+    ".zon": "zig",
+    ".d": "d",
+    ".pas": "pascal",
+    ".pp": "pascal",
+    ".dpr": "pascal",
+    ".f": "fortran",
+    ".for": "fortran",
+    ".f90": "fortran",
+    ".f95": "fortran",
+    ".f03": "fortran",
+    ".f08": "fortran",
+    ".vb": "vb",
+    ".vbs": "vb",
+    # PHP
+    ".php": "php",
+    ".phtml": "php",
+    ".php4": "php",
+    ".php5": "php",
+    ".phps": "php",
+    # Scripting & Scientific
+    ".sh": "shell",
+    ".bash": "shell",
+    ".zsh": "shell",
+    ".fish": "shell",
+    ".ksh": "shell",
+    ".csh": "shell",
+    ".tcsh": "shell",
+    ".ps1": "powershell",
+    ".psm1": "powershell",
+    ".psd1": "powershell",
+    ".lua": "lua",
+    ".luau": "lua",
+    ".pl": "perl",
+    ".pm": "perl",
+    ".t": "perl",
+    ".pod": "perl",
+    ".r": "r",
+    ".rmd": "r",
+    ".jl": "julia",
+    # Functional
+    ".hs": "haskell",
+    ".lhs": "haskell",
+    ".cabal": "haskell",
+    ".clj": "clojure",
+    ".cljs": "clojure",
+    ".cljc": "clojure",
+    ".edn": "clojure",
+    ".elm": "elm",
+    ".ml": "ocaml",
+    ".mli": "ocaml",
+    ".fs": "fsharp",
+    ".fsi": "fsharp",
+    ".fsx": "fsharp",
+    ".scm": "scheme",
+    ".ss": "scheme",
+    ".rkt": "scheme",
+    ".lisp": "lisp",
+    ".lsp": "lisp",
+    ".cl": "lisp",
+    ".el": "lisp",
+    # Databases, APIs & Schemas
+    ".sql": "sql",
+    ".ddl": "sql",
+    ".dml": "sql",
+    ".pgsql": "sql",
+    ".psql": "sql",
+    ".mysql": "sql",
+    ".sqlite": "sql",
+    ".graphql": "graphql",
+    ".gql": "graphql",
+    ".prisma": "prisma",
+    ".proto": "protobuf",
+    ".http": "http",
+    ".rest": "http",
+    # DevOps, Infra & Config
+    ".tf": "hcl",
+    ".tfvars": "hcl",
+    ".hcl": "hcl",
+    ".nomad": "hcl",
+    ".nix": "nix",
+    ".dockerfile": "dockerfile",
+    ".mk": "makefile",
+    ".mak": "makefile",
+    ".make": "makefile",
+    ".just": "makefile",
+    ".cmake": "cmake",
+    ".nginx": "nginx",
+    ".ini": "ini",
+    ".cfg": "ini",
+    ".conf": "ini",
+    ".properties": "ini",
+    ".env": "ini",
+    ".cnf": "ini",
+    ".inf": "ini",
+    ".service": "ini",
+    ".socket": "ini",
+    ".timer": "ini",
+    ".target": "ini",
+    ".desktop": "ini",
+    # Misc: Diff, LaTeX, Shaders, Hardware, Testing, Wasm
+    ".diff": "diff",
+    ".patch": "diff",
+    ".rej": "diff",
+    ".tex": "latex",
+    ".sty": "latex",
+    ".cls": "latex",
+    ".ltx": "latex",
+    ".bib": "latex",
+    ".glsl": "glsl",
+    ".vert": "glsl",
+    ".frag": "glsl",
+    ".geom": "glsl",
+    ".tesc": "glsl",
+    ".tese": "glsl",
+    ".comp": "glsl",
+    ".hlsl": "glsl",
+    ".wgsl": "glsl",
+    ".v": "verilog",
+    ".sv": "verilog",
+    ".vh": "verilog",
+    ".svh": "verilog",
+    ".vhd": "vhdl",
+    ".vhdl": "vhdl",
+    ".feature": "gherkin",
+    ".wat": "wast",
+    ".wast": "wast",
+}
+
+SHEBANG_INTERPRETER_MAP: Dict[str, str] = {
+    "python": "python",
+    "python3": "python",
+    "python2": "python",
+    "ruby": "ruby",
+    "elixir": "elixir",
+    "node": "javascript",
+    "nodejs": "javascript",
+    "deno": "javascript",
+    "bun": "javascript",
+    "ts-node": "typescript",
+    "tsx": "typescript",
+    "sh": "shell",
+    "bash": "shell",
+    "zsh": "shell",
+    "fish": "shell",
+    "ksh": "shell",
+    "dash": "shell",
+    "ash": "shell",
+    "csh": "shell",
+    "tcsh": "shell",
+    "perl": "perl",
+    "php": "php",
+    "lua": "lua",
+    "luajit": "lua",
+    "pwsh": "powershell",
+    "powershell": "powershell",
+    "rscript": "r",
+    "swift": "swift",
+    "groovy": "groovy",
+    "escript": "erlang",
+    "julia": "julia",
+    "crystal": "crystal",
+}
+
+
+def detect_language_from_first_line(first_line: str) -> Optional[str]:
+    line = (first_line or "").strip()
+    if not line:
+        return None
+    if line.startswith("#!"):
+        body = line[2:].strip()
+        parts = body.split()
+        if not parts:
+            return None
+        cmd = os.path.basename(parts[0]).lower()
+        if cmd == "env":
+            # Skip flags like -S or VAR=val
+            for tok in parts[1:]:
+                if tok.startswith("-") or "=" in tok:
+                    continue
+                cmd = os.path.basename(tok).lower()
+                break
+        # Strip version suffixes like python3.12 -> python3 -> python
+        if cmd in SHEBANG_INTERPRETER_MAP:
+            return SHEBANG_INTERPRETER_MAP[cmd]
+        for prefix in ("python", "ruby", "perl", "php", "lua", "node"):
+            if cmd.startswith(prefix):
+                return SHEBANG_INTERPRETER_MAP[prefix]
+        return None
+    if line.startswith("<?xml"):
+        return "xml"
+    if line.lower().startswith("<!doctype html"):
+        return "html"
+    return None
+
+
+def detect_language(file_path: str, first_line: str = "") -> str:
     name = os.path.basename(file_path)
     lower = name.lower()
-    if lower in {"gemfile", "rakefile", "config.ru", "thorfile", "brewfile", "vagrantfile"} or lower.endswith(".gemspec"):
-        return "ruby"
-    if lower in {"dockerfile"} or lower.startswith("dockerfile."):
-        return "shell"
-    if lower in {"makefile"}:
-        return "shell"
-    if lower.startswith(".env"):
-        return "shell"
+
+    if lower in FILENAME_LANGUAGE_MAP:
+        return FILENAME_LANGUAGE_MAP[lower]
+    if lower.startswith("dockerfile.") or lower.startswith("containerfile."):
+        return "dockerfile"
+    if lower.startswith(".env.") or lower.startswith("env."):
+        return "ini"
+    if lower.startswith("makefile."):
+        return "makefile"
+
     ext = os.path.splitext(lower)[1]
-    mapping = {
-        ".rb": "ruby",
-        ".rake": "ruby",
-        ".rbi": "ruby",
-        ".erb": "html",
-        ".js": "javascript",
-        ".mjs": "javascript",
-        ".cjs": "javascript",
-        ".jsx": "jsx",
-        ".ts": "typescript",
-        ".mts": "typescript",
-        ".cts": "typescript",
-        ".tsx": "tsx",
-        ".json": "json",
-        ".jsonc": "json",
-        ".jsonl": "json",
-        ".yml": "yaml",
-        ".yaml": "yaml",
-        ".html": "html",
-        ".htm": "html",
-        ".vue": "html",
-        ".svelte": "html",
-        ".svg": "xml",
-        ".xml": "xml",
-        ".css": "css",
-        ".scss": "css",
-        ".sass": "css",
-        ".less": "css",
-        ".md": "markdown",
-        ".markdown": "markdown",
-        ".mdx": "markdown",
-        ".py": "python",
-        ".pyi": "python",
-        ".sql": "sql",
-        ".sh": "shell",
-        ".bash": "shell",
-        ".zsh": "shell",
-        ".fish": "shell",
-        ".toml": "yaml",
-        ".ini": "yaml",
-        ".cfg": "yaml",
-        ".conf": "shell",
-    }
-    return mapping.get(ext, "plaintext")
+    if ext in EXTENSION_LANGUAGE_MAP:
+        return EXTENSION_LANGUAGE_MAP[ext]
+
+    if first_line:
+        inferred = detect_language_from_first_line(first_line)
+        if inferred:
+            return inferred
+
+    return "plaintext"
 
 
 def is_binary_bytes(sample: bytes) -> bool:
@@ -361,6 +753,9 @@ def read_text_file(file_path: str) -> Dict[str, Any]:
         }
 
     text = raw.decode("utf-8", errors="replace")
+    if lang == "plaintext" and text:
+        first_line = text.splitlines()[0] if text else ""
+        lang = detect_language(target, first_line=first_line)
     return {
         "path": target,
         "name": os.path.basename(target),
@@ -1144,7 +1539,14 @@ class MCPServer:
                     return self.err_result(f"Destination already exists: {new_path}")
                 os.makedirs(os.path.dirname(new_path), exist_ok=True)
                 os.rename(old_path, new_path)
-                return self.ok_result({"renamed": True, "oldPath": old_path, "newPath": new_path, "name": os.path.basename(new_path)})
+                new_lang = detect_language(new_path)
+                if new_lang == "plaintext" and os.path.isfile(new_path):
+                    try:
+                        with open(new_path, "r", encoding="utf-8", errors="replace") as fh:
+                            new_lang = detect_language(new_path, first_line=fh.readline())
+                    except OSError:
+                        pass
+                return self.ok_result({"renamed": True, "oldPath": old_path, "newPath": new_path, "name": os.path.basename(new_path), "language": new_lang})
 
             if name == "app_delete_entry":
                 target = os.path.abspath(os.path.expanduser(args["path"]))
@@ -1245,7 +1647,7 @@ class MCPServer:
                     },
                     "serverInfo": {
                         "name": "code-editor",
-                        "version": "1.0.0",
+                        "version": "1.1.0",
                     },
                 },
             )

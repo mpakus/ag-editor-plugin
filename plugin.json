@@ -1,7 +1,7 @@
 {
   "name": "code-editor",
   "displayName": "Code Editor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Built-in multi-tab code editor for Antigravity with CodeMirror 6 syntax highlighting, file explorer, fuzzy search, git status/diff, and live disk sync.",
   "author": {
     "name": "Renat \"MpaK\" Ibragimov",

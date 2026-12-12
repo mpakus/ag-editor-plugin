@@ -11,21 +11,14 @@ import { indentWithTab } from "@codemirror/commands";
 import { gotoLine } from "@codemirror/search";
 import {
   HighlightStyle,
-  StreamLanguage,
   syntaxHighlighting,
 } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { html } from "@codemirror/lang-html";
-import { css } from "@codemirror/lang-css";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { sql } from "@codemirror/lang-sql";
-import { yaml } from "@codemirror/lang-yaml";
-import { xml } from "@codemirror/lang-xml";
-import { ruby } from "@codemirror/legacy-modes/mode/ruby";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
+import {
+  getLanguageExtension,
+  getLanguageLabel,
+  LANGUAGE_LIST,
+} from "./languages";
 
 type TreeEntry = {
   name: string;
@@ -61,69 +54,77 @@ type FileTab = {
 
 const lightHighlight = HighlightStyle.define([
   { tag: [t.keyword, t.operatorKeyword, t.modifier], color: "#cf222e", fontWeight: "500" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#0a3069" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#0550ae" },
-  { tag: [t.comment, t.lineComment, t.blockComment], color: "#6e7781", fontStyle: "italic" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#8250df" },
+  { tag: [t.string, t.special(t.string), t.regexp, t.attributeValue], color: "#0a3069" },
+  { tag: [t.escape], color: "#116329", fontWeight: "500" },
+  { tag: [t.number, t.bool, t.null, t.atom, t.unit, t.color, t.constant(t.variableName)], color: "#0550ae" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "#6e7781", fontStyle: "italic" },
+  {
+    tag: [
+      t.function(t.variableName),
+      t.function(t.definition(t.variableName)),
+      t.function(t.propertyName),
+      t.function(t.definition(t.propertyName)),
+      t.macroName,
+    ],
+    color: "#8250df",
+  },
   { tag: [t.className, t.typeName, t.namespace, t.tagName], color: "#116329" },
-  { tag: [t.propertyName, t.attributeName], color: "#0550ae" },
+  { tag: [t.meta, t.annotation, t.processingInstruction, t.labelName], color: "#953800" },
+  { tag: [t.propertyName, t.attributeName, t.self, t.special(t.variableName)], color: "#0550ae" },
   { tag: [t.variableName, t.definition(t.variableName)], color: "#1f2328" },
   { tag: [t.operator, t.punctuation], color: "#57606a" },
   { tag: [t.heading], color: "#0550ae", fontWeight: "700" },
+  { tag: [t.strong], fontWeight: "700" },
+  { tag: [t.emphasis], fontStyle: "italic" },
+  { tag: [t.strikethrough], textDecoration: "line-through" },
+  { tag: [t.link, t.url], color: "#0969da", textDecoration: "underline" },
+  { tag: [t.monospace], color: "#0a3069" },
+  { tag: [t.quote], color: "#6e7781", fontStyle: "italic" },
+  { tag: [t.inserted], color: "#116329", backgroundColor: "rgba(22, 163, 74, 0.12)" },
+  { tag: [t.deleted], color: "#cf222e", backgroundColor: "rgba(220, 38, 38, 0.12)" },
+  { tag: [t.changed], color: "#953800", backgroundColor: "rgba(217, 119, 6, 0.12)" },
+  { tag: [t.invalid], color: "#cf222e", textDecoration: "underline wavy" },
 ]);
 
 const darkHighlight = HighlightStyle.define([
   { tag: [t.keyword, t.operatorKeyword, t.modifier], color: "#ff7b72", fontWeight: "500" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#a5d6ff" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#79c0ff" },
-  { tag: [t.comment, t.lineComment, t.blockComment], color: "#8b949e", fontStyle: "italic" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#d2a8ff" },
+  { tag: [t.string, t.special(t.string), t.regexp, t.attributeValue], color: "#a5d6ff" },
+  { tag: [t.escape], color: "#7ee787", fontWeight: "500" },
+  { tag: [t.number, t.bool, t.null, t.atom, t.unit, t.color, t.constant(t.variableName)], color: "#79c0ff" },
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "#8b949e", fontStyle: "italic" },
+  {
+    tag: [
+      t.function(t.variableName),
+      t.function(t.definition(t.variableName)),
+      t.function(t.propertyName),
+      t.function(t.definition(t.propertyName)),
+      t.macroName,
+    ],
+    color: "#d2a8ff",
+  },
   { tag: [t.className, t.typeName, t.namespace, t.tagName], color: "#7ee787" },
-  { tag: [t.propertyName, t.attributeName], color: "#79c0ff" },
+  { tag: [t.meta, t.annotation, t.processingInstruction, t.labelName], color: "#ffa657" },
+  { tag: [t.propertyName, t.attributeName, t.self, t.special(t.variableName)], color: "#79c0ff" },
   { tag: [t.variableName, t.definition(t.variableName)], color: "#e6edf3" },
   { tag: [t.operator, t.punctuation], color: "#c9d1d9" },
   { tag: [t.heading], color: "#79c0ff", fontWeight: "700" },
+  { tag: [t.strong], fontWeight: "700" },
+  { tag: [t.emphasis], fontStyle: "italic" },
+  { tag: [t.strikethrough], textDecoration: "line-through" },
+  { tag: [t.link, t.url], color: "#58a6ff", textDecoration: "underline" },
+  { tag: [t.monospace], color: "#a5d6ff" },
+  { tag: [t.quote], color: "#8b949e", fontStyle: "italic" },
+  { tag: [t.inserted], color: "#7ee787", backgroundColor: "rgba(74, 222, 128, 0.14)" },
+  { tag: [t.deleted], color: "#ff7b72", backgroundColor: "rgba(248, 113, 113, 0.14)" },
+  { tag: [t.changed], color: "#ffa657", backgroundColor: "rgba(251, 191, 36, 0.14)" },
+  { tag: [t.invalid], color: "#ff7b72", textDecoration: "underline wavy" },
 ]);
 
-function getLanguageExtension(lang: string) {
-  switch (lang) {
-    case "ruby":
-      return StreamLanguage.define(ruby);
-    case "shell":
-      return StreamLanguage.define(shell);
-    case "javascript":
-      return javascript();
-    case "jsx":
-      return javascript({ jsx: true });
-    case "typescript":
-      return javascript({ typescript: true });
-    case "tsx":
-      return javascript({ typescript: true, jsx: true });
-    case "json":
-      return json();
-    case "html":
-      return html();
-    case "css":
-      return css();
-    case "markdown":
-      return markdown();
-    case "python":
-      return python();
-    case "sql":
-      return sql();
-    case "yaml":
-      return yaml();
-    case "xml":
-      return xml();
-    default:
-      return [];
-  }
-}
-
 const themeCompartment = new Compartment();
+const languageCompartment = new Compartment();
 let currentTheme: "light" | "dark" = "light";
 
-const app = new App({ name: "Code Editor", version: "1.0.0" }, {});
+const app = new App({ name: "Code Editor", version: "1.1.0" }, {});
 
 // State
 let workspace = "";
@@ -215,7 +216,7 @@ function makeEditorState(tab: Omit<FileTab, "editorState">, content: string): Ed
     extensions: [
       basicSetup,
       keymap.of([indentWithTab]),
-      getLanguageExtension(tab.language),
+      languageCompartment.of(getLanguageExtension(tab.language)),
       themeCompartment.of(syntaxHighlighting(isDark ? darkHighlight : lightHighlight)),
       EditorState.readOnly.of(tab.readOnly),
       EditorView.updateListener.of((update) => {
@@ -549,7 +550,7 @@ function updateStatusBar() {
   $("status-pos").textContent = selLen > 0
     ? `Ln ${line.number}, Col ${col} (${selLen} selected)`
     : `Ln ${line.number}, Col ${col}`;
-  $("status-lang").textContent = tab.language.toUpperCase();
+  $("status-lang").textContent = getLanguageLabel(tab.language);
   $("status-size").textContent = formatBytes(tab.size);
   $("status-dirty").textContent = tab.readOnly
     ? "Read-only"
@@ -824,12 +825,25 @@ async function promptRenameEntry(entry: TreeEntry) {
       tabs.delete(entry.path);
       existing.path = res.newPath;
       existing.name = res.name;
+      if (res.language && res.language !== existing.language) {
+        existing.language = res.language;
+        const langExt = getLanguageExtension(res.language);
+        if (activeTabPath === entry.path && editorView) {
+          editorView.dispatch({ effects: languageCompartment.reconfigure(langExt) });
+          existing.editorState = editorView.state;
+        } else {
+          existing.editorState = existing.editorState.update({
+            effects: languageCompartment.reconfigure(langExt),
+          }).state;
+        }
+      }
       tabs.set(res.newPath, existing);
       const idx = tabOrder.indexOf(entry.path);
       if (idx !== -1) tabOrder[idx] = res.newPath;
       if (activeTabPath === entry.path) {
         activeTabPath = res.newPath;
         $("breadcrumb-path").textContent = relPath(res.newPath);
+        updateStatusBar();
       }
       renderTabs();
       persistSession();
@@ -920,6 +934,78 @@ function closeAllModals() {
   $("modal-folder").classList.add("hidden");
   $("modal-diff").classList.add("hidden");
   $("modal-ask").classList.add("hidden");
+  $("modal-lang").classList.add("hidden");
+}
+
+// Language Mode Picker
+let langItems = LANGUAGE_LIST;
+let langSelected = 0;
+
+function setActiveTabLanguage(langId: string) {
+  const tab = tabs.get(activeTabPath);
+  if (!tab || !editorView) return;
+  tab.language = langId;
+  editorView.dispatch({
+    effects: languageCompartment.reconfigure(getLanguageExtension(langId)),
+  });
+  tab.editorState = editorView.state;
+  updateStatusBar();
+  showToast(`Language: ${getLanguageLabel(langId)}`);
+}
+
+function openLangModal() {
+  const tab = tabs.get(activeTabPath);
+  if (!tab) return;
+  closeAllModals();
+  $("modal-lang").classList.remove("hidden");
+  const inp = $("lang-input") as HTMLInputElement;
+  inp.value = "";
+  filterLangList("");
+  const currentIdx = langItems.findIndex((item) => item.id === tab.language);
+  if (currentIdx !== -1) langSelected = currentIdx;
+  renderLangList();
+  inp.focus();
+}
+
+function filterLangList(query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    langItems = LANGUAGE_LIST;
+  } else {
+    langItems = LANGUAGE_LIST.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.id.includes(q) ||
+        (item.aliases || []).some((a) => a.toLowerCase().includes(q))
+    );
+  }
+  langSelected = 0;
+  renderLangList();
+}
+
+function renderLangList() {
+  const list = $("lang-list");
+  list.innerHTML = "";
+  const activeLang = tabs.get(activeTabPath)?.language || "";
+  if (langItems.length === 0) {
+    list.innerHTML = `<div style="padding:14px;color:var(--fg-2);text-align:center;">No matching language</div>`;
+    return;
+  }
+  langItems.forEach((item, idx) => {
+    const row = document.createElement("div");
+    row.className = idx === langSelected ? "modal-item selected" : "modal-item";
+    const activeMark = item.id === activeLang ? " ✓" : "";
+    row.innerHTML = `<div class="modal-item-main"><div class="modal-item-title"></div></div><span class="modal-item-sub"></span>`;
+    (row.querySelector(".modal-item-title") as HTMLElement).textContent = `${item.label}${activeMark}`;
+    (row.querySelector(".modal-item-sub") as HTMLElement).textContent = item.id;
+    row.addEventListener("click", () => {
+      closeAllModals();
+      setActiveTabLanguage(item.id);
+    });
+    list.appendChild(row);
+  });
+  const selEl = list.children[langSelected] as HTMLElement | undefined;
+  selEl?.scrollIntoView({ block: "nearest" });
 }
 
 // Quick Open (Cmd+P)
@@ -1246,6 +1332,30 @@ function wireUI() {
 
   $("status-pos").addEventListener("click", () => {
     if (editorView) gotoLine(editorView);
+  });
+
+  $("status-lang").addEventListener("click", () => {
+    openLangModal();
+  });
+
+  $("lang-input").addEventListener("input", (ev) => {
+    filterLangList((ev.target as HTMLInputElement).value);
+  });
+  $("lang-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      langSelected = Math.min(langSelected + 1, Math.max(0, langItems.length - 1));
+      renderLangList();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      langSelected = Math.max(langSelected - 1, 0);
+      renderLangList();
+    } else if (ev.key === "Enter" && langItems[langSelected]) {
+      ev.preventDefault();
+      const target = langItems[langSelected];
+      closeAllModals();
+      setActiveTabLanguage(target.id);
+    }
   });
 
   // Quick open input
